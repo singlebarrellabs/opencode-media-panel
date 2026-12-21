@@ -11,6 +11,13 @@ updates:
       include: "scope"
     labels: ["dependencies"]
     open-pull-requests-limit: 10
+    ignore:
+      - dependency-name: "@babel/core"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@babel/preset-typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "solid-js"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
