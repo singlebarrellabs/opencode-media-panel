@@ -60,7 +60,7 @@
     "@biomejs/biome": "^2.6.10",
     "@opencode/plugin": "^2.6.3",
     "@opentui/core": "^0.9.9",
-    "@opentui/solid": "^0.9.17",
+    "@opentui/solid": "^0.9.19",
     "@types/node": "^26.6.12",
     "babel-preset-solid": "^1.9.19",
     "markdownlint-cli2": "^0.24.2",
