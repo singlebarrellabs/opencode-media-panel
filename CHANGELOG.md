@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Add: live streaming sources. `/media --live <source>`, a `media-panel:
+  --live <source>` marker, and an optional `live: true` on the RPC `open`
+  input play a stream instead of extracting a finished file: MJPEG/HTTP and
+  RTSP/RTMP URLs (those schemes and `.mjpg` URLs are live even without the
+  flag), a FIFO, or a growing file such as an external WebRTC receiver
+  writing Annex-B H264. A long-lived async ffmpeg feeds a bounded in-memory
+  ring (same 64 MB budget, oldest dropped, nothing cached); the panel shows
+  the newest frame, remote drops reconnect with backoff, and `esc` terminates
+  ffmpeg and the feeder. Pause is display-only for live sources.
+
 ## 0.1.15
 
 Removals. The panel now opens only when asked.

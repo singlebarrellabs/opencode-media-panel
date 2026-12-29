@@ -65,11 +65,12 @@ const REMOTE_PROTOCOLS = "http,https,tcp,tls,crypto";
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const FILE_URL = /^file:\/\//i;
 
-const isRemote = (source: string): boolean => SCHEME.test(source) && !FILE_URL.test(source);
+export const isRemoteSource = (source: string): boolean =>
+  SCHEME.test(source) && !FILE_URL.test(source);
 
 /** Drops credentials and query strings from a URL before it reaches a message. */
 export function redact(source: string): string {
-  if (!isRemote(source)) return source;
+  if (!isRemoteSource(source)) return source;
   try {
     const url = new URL(source);
     url.username = "";
@@ -82,7 +83,7 @@ export function redact(source: string): string {
 }
 
 /** Local paths are resolved; `file://` URLs are converted, not treated as remote. */
-function localPath(source: string): string {
+export function resolveLocalPath(source: string): string {
   if (!FILE_URL.test(source)) return resolve(source);
   try {
     return fileURLToPath(source);
@@ -131,8 +132,8 @@ function sweepStaging(root: string): void {
  * is never refreshed; clear the cache directory to fetch it again.
  */
 function sourceStamp(source: string): string {
-  if (isRemote(source)) return source;
-  const path = localPath(source);
+  if (isRemoteSource(source)) return source;
+  const path = resolveLocalPath(source);
   let info: ReturnType<typeof statSync>;
   try {
     info = statSync(path);
@@ -167,12 +168,27 @@ function listFrames(directory: string): string[] {
     .map((entry) => join(directory, entry));
 }
 
-function pngSize(buffer: Buffer, path: string): { width: number; height: number } {
-  if (buffer.length < 24 || buffer.toString("ascii", 1, 4) !== "PNG") {
-    throw new FrameError(`ffmpeg wrote ${path} but it is not a PNG`);
-  }
+/** Dimensions from a PNG's IHDR, or undefined when the bytes are not a PNG. */
+export function pngSizeOf(buffer: Buffer): { width: number; height: number } | undefined {
+  if (buffer.length < 24 || buffer.toString("ascii", 1, 4) !== "PNG") return undefined;
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
+
+function pngSize(buffer: Buffer, path: string): { width: number; height: number } {
+  const size = pngSizeOf(buffer);
+  if (size === undefined) {
+    throw new FrameError(`ffmpeg wrote ${path} but it is not a PNG`);
+  }
+  return size;
+}
+
+/** The data URI form the TUI draws. */
+export const toPngDataUri = (buffer: Buffer): string =>
+  `${DATA_URI_PREFIX}${buffer.toString("base64")}`;
+
+/** Bytes a frame occupies as a stored data URI, the form FRAME_BUDGET_BYTES counts. */
+export const storedFrameBytes = (buffer: Buffer): number =>
+  DATA_URI_PREFIX.length + Math.ceil(buffer.byteLength / 3) * 4;
 
 /**
  * Reads frames until the byte budget is reached. The first frame always loads,
@@ -189,14 +205,14 @@ function load(directory: string, paths: string[], cached: boolean, source: strin
 
   for (const path of paths) {
     const buffer = readFileSync(path);
-    const stored = DATA_URI_PREFIX.length + Math.ceil(buffer.byteLength / 3) * 4;
+    const stored = storedFrameBytes(buffer);
     if (size !== undefined && bytes + stored > FRAME_BUDGET_BYTES) {
       truncated = true;
       break;
     }
     bytes += stored;
     size ??= pngSize(buffer, path);
-    frames.push(`${DATA_URI_PREFIX}${buffer.toString("base64")}`);
+    frames.push(toPngDataUri(buffer));
   }
 
   if (size === undefined) throw new FrameError(`No frames extracted from ${redact(source)}`);
@@ -267,7 +283,7 @@ export function extractFrames(source: string, options: MediaOptions): FrameSourc
   const staging = `${directory}.partial-${process.pid}-${Date.now()}`;
   ownerOnly(staging);
 
-  const remote = isRemote(source);
+  const remote = isRemoteSource(source);
   const inputFlags = remote
     ? [
         "-rw_timeout",
@@ -286,7 +302,7 @@ export function extractFrames(source: string, options: MediaOptions): FrameSourc
       "error",
       ...inputFlags,
       "-i",
-      remote ? source : localPath(source),
+      remote ? source : resolveLocalPath(source),
       "-an",
       "-vf",
       `fps=${options.fps},scale=${pixelsWide(options.width)}:-2:flags=lanczos`,

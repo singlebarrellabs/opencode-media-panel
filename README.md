@@ -96,6 +96,7 @@ The panel belongs to a session, so asking for a file from the home screen report
 | Action                     | How                                                   |
 | -------------------------- | ----------------------------------------------------- |
 | Play a file                | `/media /home/user/clips/demo.mp4`                    |
+| Play a live stream         | `/media --live http://camera.local/stream.mjpg`       |
 | Play the configured source | `/media`                                              |
 | Close                      | `esc`, or the palette command "Close the media panel" |
 | Pause and resume           | `space`                                               |
@@ -103,6 +104,41 @@ The panel belongs to a session, so asking for a file from the home screen report
 
 Paths with spaces are fine: the whole argument is the path. Remote URLs work
 too, as long as ffmpeg can read the protocol.
+
+### Live streams
+
+`--live` before the source plays it as a stream instead of extracting a
+finished file. Opening returns immediately; the panel shows `connecting…`,
+then the newest frame as it arrives. Closing the panel (or opening another
+clip) terminates the ffmpeg child and any feeder — nothing is left running.
+
+```text
+/media --live http://camera.local:8080/stream.mjpg
+/media --live /home/user/camera/live.h264
+```
+
+Live sources in scope:
+
+- Remote URLs ffmpeg can read live: MJPEG over HTTP, RTSP, RTMP. An `.mjpg`
+  or `.mjpeg` URL path, and RTSP/RTMP/UDP schemes, count as live even
+  without `--live`. A dropped remote connection shows `reconnecting…` and
+  retries with backoff (5 attempts), then an error state; `esc` always
+  closes cleanly.
+- A FIFO (named pipe) an external producer writes to.
+- A growing regular file an external producer appends to, for example a
+  WebRTC receiver writing Annex-B H264. The plugin follows the appended
+  bytes; the producer stays external and keeps its own protocol.
+
+Live frames bypass the cache entirely — nothing is written to the frame
+cache — and are held in a bounded ring inside the same 64 MB budget as
+file playback, dropping the oldest. The panel displays the latest frame.
+`space` pauses the display only: the extractor keeps running underneath, so
+resuming jumps to what is live now.
+
+Opening a live source from a message or from outside the TUI works the same
+way: the marker takes the flag (`media-panel: --live <source>`), and the RPC
+`open` input takes an optional `live: true`. Existing callers that omit it
+are unchanged.
 
 ### Opening it from a message
 
@@ -124,6 +160,7 @@ its events:
 
 ```bash
 opencode api POST /api/rpc/media/open -d '{"input":{"source":"/home/user/clips/demo.mp4"}}'
+opencode api POST /api/rpc/media/open -d '{"input":{"source":"http://camera.local/stream.mjpg","live":true}}'
 opencode api POST /api/rpc/media/close -d '{"input":{}}'
 
 The body is an envelope: the method's own arguments go under `input`. A body of
@@ -182,6 +219,16 @@ staging directory left by a killed run is swept an hour later.
 A remote source is cached by its URL alone and is never refreshed. Delete its
 directory under `cacheDirectory` to fetch it again.
 
+A live source (`--live`, or a live scheme or `.mjpg` URL) takes a different
+path: a long-lived async ffmpeg child writes PNG frames to a pipe, a splitter
+cuts the pipe into frames, and the panel shows the newest one from a bounded
+ring. There is no extraction wait and no cache. For a growing local file, a
+small feeder follows the appended bytes into ffmpeg's stdin (ffmpeg itself
+stops at a regular file's current end of file). ffmpeg's stream analysis is
+bounded (`-analyzeduration`/`-probesize`) so the first frame arrives after
+about a second of media instead of at end of file. `esc` closes the panel
+and terminates ffmpeg and the feeder; a remote drop reconnects with backoff.
+
 ## Limits
 
 - No audio. A terminal image renderable cannot play sound.
@@ -191,10 +238,17 @@ directory under `cacheDirectory` to fetch it again.
   about 34 KB as a PNG, which is about 45 KB stored: the default 300-frame cap
   is roughly 14 MB resident. A 64 MB budget on the stored base64 stops the load
   past that, and the panel marks the count `capped`.
-- Extraction blocks the TUI while ffmpeg runs. A long clip is slow on first
-  play and fast afterwards. A remote connection that stalls aborts after 30
-  seconds; a slow transfer is not capped.
-- One panel per plugin instance. Playing another file replaces the current clip.
+- Extraction blocks the TUI while ffmpeg runs, on the file path only. A long
+  clip is slow on first play and fast afterwards. A remote connection that
+  stalls aborts after 30 seconds; a slow transfer is not capped. Live sources
+  never block: opening returns at once and frames arrive as decoded.
+- One panel per plugin instance. Playing another file replaces the current
+  clip, and one live stream runs at a time.
+- Live growing files suit elementary streams ffmpeg can probe from a pipe
+  (raw H264 in particular). A growing MP4 whose moov atom sits at the end
+  cannot be probed that way; write a raw stream, or use a finished file.
+- Live pause is display-only. The extractor keeps running and the ring keeps
+  dropping the oldest frames while paused.
 
 ## Troubleshooting
 

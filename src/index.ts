@@ -15,14 +15,21 @@ export default Plugin.define({
   async setup(context) {
     const registration = await context.rpc.register(Media, {
       open: async (input) => {
-        const source =
+        const body =
           typeof input === "object" && input !== null
-            ? (input as { source?: unknown }).source
+            ? (input as { source?: unknown; live?: unknown })
             : undefined;
+        const source = body?.source;
         if (typeof source !== "string" || source.trim() === "") {
           throw new Error("A source path is required");
         }
-        await registration.events.emit("open", { source });
+        // `live` is optional and backwards compatible: existing callers that
+        // omit it emit exactly the event they always did. Only an explicit
+        // `true` is forwarded; anything else is the one-shot cached path.
+        await registration.events.emit(
+          "open",
+          body?.live === true ? { source, live: true } : { source },
+        );
         return { queued: true };
       },
     });

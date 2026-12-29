@@ -3,6 +3,7 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import type { PanelInput } from "@opencode/plugin/tui/context";
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { extractFrames } from "./frames";
+import { isLiveSource, type LiveStatus, LiveStream } from "./live";
 import { cellsFor, normalizeOptions } from "./options";
 import { Media } from "./rpc";
 
@@ -29,6 +30,8 @@ interface Clip {
   readonly fps: number;
   readonly loop: boolean;
   readonly truncated: boolean;
+  /** Live sources arrive frame by frame; `frames` stays empty for them. */
+  readonly live: boolean;
 }
 
 function MediaPanel(props: {
@@ -38,6 +41,13 @@ function MediaPanel(props: {
   readonly paused: boolean;
   readonly togglePause: () => void;
   readonly onDispose?: (id: number) => void;
+  /** Live-only display state; empty/zero for a file clip. */
+  readonly liveFrame?: string;
+  readonly liveWidth?: number;
+  readonly liveHeight?: number;
+  readonly liveStatus?: LiveStatus;
+  readonly liveDetail?: string;
+  readonly liveCount?: number;
 }) {
   const context = usePlugin();
 
@@ -61,20 +71,48 @@ function MediaPanel(props: {
     ],
   }));
 
-  const cells = () => cellsFor({ width: props.clip.width, height: props.clip.height });
+  const liveSize = () =>
+    props.clip.live && (props.liveWidth ?? 0) > 0
+      ? { width: props.liveWidth ?? 0, height: props.liveHeight ?? 0 }
+      : { width: props.clip.width, height: props.clip.height };
+  const cells = () => cellsFor(liveSize());
   const total = () => props.clip.frames.length;
   const position = () => Math.min(props.index + 1, total());
   const name = () => clean(props.clip.source.split("/").pop() ?? props.clip.source);
-  const frame = () => props.clip.frames[props.index] ?? props.clip.frames[0] ?? "";
+  const frame = () =>
+    props.clip.live
+      ? (props.liveFrame ?? "")
+      : (props.clip.frames[props.index] ?? props.clip.frames[0] ?? "");
   const count = () =>
-    props.clip.truncated ? `${position()}/${total()} capped` : `${position()}/${total()}`;
+    props.clip.live
+      ? `${props.liveCount ?? 0} frames`
+      : props.clip.truncated
+        ? `${position()}/${total()} capped`
+        : `${position()}/${total()}`;
+  const liveState = () => {
+    switch (props.liveStatus) {
+      case "live":
+        return "live";
+      case "connecting":
+        return "connecting…";
+      case "reconnecting":
+        return "reconnecting…";
+      case "ended":
+        return "ended";
+      case "error":
+        return `error${props.liveDetail ? `: ${clean(props.liveDetail)}` : ""}`;
+      default:
+        return "";
+    }
+  };
+  const heading = () =>
+    props.clip.live
+      ? `${name()} · ${props.paused ? "paused" : liveState()} · ${count()} · space pause · f fullscreen · esc close`
+      : `${name()} · ${props.paused ? "paused" : `${props.clip.fps} fps`} · ${count()} · space pause · f fullscreen · esc close`;
 
   return (
     <box flexDirection="column" alignItems="center">
-      <text>
-        {name()} · {props.paused ? "paused" : `${props.clip.fps} fps`} · {count()} · space pause · f
-        fullscreen · esc close
-      </text>
+      <text>{heading()}</text>
       <image
         source={frame()}
         fit="fit"
@@ -93,23 +131,63 @@ export default Plugin.define({
     const [clip, setClip] = createSignal<Clip>();
     const [index, setIndex] = createSignal(0);
     const [paused, setPaused] = createSignal(false);
-    const togglePause = () => setPaused((value) => !value);
+    const [liveFrame, setLiveFrame] = createSignal("");
+    const [liveSize, setLiveSize] = createSignal({ width: 0, height: 0 });
+    const [liveStatus, setLiveStatus] = createSignal<LiveStatus>("connecting");
+    const [liveDetail, setLiveDetail] = createSignal("");
+    const [liveCount, setLiveCount] = createSignal(0);
 
     let ticker: ReturnType<typeof setInterval> | undefined;
+    let stream: LiveStream | undefined;
+    // Newest live frame seen, separate from the display signal so pause can
+    // freeze the panel while the extractor keeps running underneath.
+    let latestLiveFrame = "";
     let generation = 0;
+
+    const togglePause = () => {
+      const next = !paused();
+      setPaused(next);
+      // Resuming a live panel jumps to the newest frame received meanwhile.
+      if (!next && stream && latestLiveFrame !== "") setLiveFrame(latestLiveFrame);
+    };
 
     function stopTicker() {
       if (ticker) clearInterval(ticker);
       ticker = undefined;
     }
 
+    function stopStream() {
+      const active = stream;
+      stream = undefined;
+      // Fire and forget: close() resolves once ffmpeg exits, and a replaced
+      // or closed clip must not block whatever opened next.
+      void active?.close();
+    }
+
     /** Stops playback only if the clip that asked for it is still the current one. */
     function stopClip(id: number) {
-      if (id === generation) stopTicker();
+      if (id !== generation) return;
+      stopTicker();
+      stopStream();
+    }
+
+    function openPanel(): boolean {
+      const opened = context.ui.panel.open(PANEL, { presentation: options.presentation });
+      if (!opened) {
+        stopTicker();
+        stopStream();
+        context.ui.toast.show({
+          variant: "warning",
+          title: "Media panel",
+          message: "Open a session first: the panel only exists inside one.",
+        });
+      }
+      return opened;
     }
 
     function play(next: Clip) {
       stopTicker();
+      stopStream();
       generation = next.id;
       setClip(next);
       setIndex(0);
@@ -124,7 +202,68 @@ export default Plugin.define({
       }, 1000 / next.fps);
     }
 
-    function show(source: string): boolean {
+    /**
+     * Opens a live source without blocking: the extractor runs async, the
+     * panel shows "connecting…" until the first frame, then the newest frame.
+     * Pause is display-only here; the ring keeps dropping the oldest frames
+     * underneath, so resuming shows what is live now, not what was paused.
+     */
+    function playLive(source: string): boolean {
+      stopTicker();
+      stopStream();
+      const id = generation + 1;
+      generation = id;
+      latestLiveFrame = "";
+      setLiveFrame("");
+      setLiveSize({ width: 0, height: 0 });
+      setLiveDetail("");
+      setLiveCount(0);
+      setPaused(false);
+      setClip({
+        id,
+        source,
+        frames: [],
+        width: 0,
+        height: 0,
+        fps: options.fps,
+        loop: false,
+        truncated: false,
+        live: true,
+      });
+
+      let next: LiveStream;
+      try {
+        next = new LiveStream(source, options, {
+          onFrame: (frame) => {
+            if (generation !== id) return;
+            latestLiveFrame = frame.uri;
+            setLiveSize({ width: frame.width, height: frame.height });
+            setLiveCount(stream?.ring.count ?? 0);
+            if (!paused()) setLiveFrame(frame.uri);
+          },
+          onStatus: (status, detail) => {
+            if (generation !== id) return;
+            setLiveStatus(status);
+            setLiveDetail(detail ?? "");
+          },
+        });
+      } catch (error) {
+        context.ui.toast.show({
+          variant: "error",
+          title: "Media panel",
+          message: clean(error instanceof Error ? error.message : String(error)),
+          duration: 8000,
+        });
+        return false;
+      }
+      stream = next;
+      next.start();
+
+      return openPanel();
+    }
+
+    function show(source: string, live?: boolean): boolean {
+      if (isLiveSource(source, live)) return playLive(source);
       let extracted: ReturnType<typeof extractFrames>;
       try {
         extracted = extractFrames(source, options);
@@ -147,20 +286,10 @@ export default Plugin.define({
         fps: options.fps,
         loop: options.loop,
         truncated: extracted.truncated,
+        live: false,
       });
 
-      const opened = context.ui.panel.open(PANEL, { presentation: options.presentation });
-      if (!opened) {
-        stopTicker();
-        context.ui.toast.show({
-          variant: "warning",
-          title: "Media panel",
-          message: "Open a session first: the panel only exists inside one.",
-        });
-        return false;
-      }
-
-      return true;
+      return openPanel();
     }
 
     context.keymap.layer(() => ({
@@ -174,15 +303,19 @@ export default Plugin.define({
           palette: true,
           slash: { name: "media", aliases: ["anim"], arguments: true },
           run: (input) => {
-            const source = input?.trim() ?? "";
-            if (source === "") {
+            const trimmed = input?.trim() ?? "";
+            const live = trimmed.startsWith("--live ")
+              ? trimmed.slice("--live ".length).trim()
+              : trimmed;
+            if (live === "" || live === "--live") {
               void context.ui.dialog.alert({
                 title: "Media panel",
-                message: "Pass a file path or URL, for example: /media /home/user/clip.mp4",
+                message:
+                  "Pass a file path or URL, for example: /media /home/user/clip.mp4 — or /media --live http://camera.local/stream.mjpg for a live stream",
               });
               return;
             }
-            open(source);
+            open(live, trimmed.startsWith("--live "));
           },
         },
         {
@@ -207,6 +340,12 @@ export default Plugin.define({
               paused={paused()}
               togglePause={togglePause}
               onDispose={stopClip}
+              liveFrame={liveFrame()}
+              liveWidth={liveSize().width}
+              liveHeight={liveSize().height}
+              liveStatus={liveStatus()}
+              liveDetail={liveDetail()}
+              liveCount={liveCount()}
             />
           )}
         </Show>
@@ -224,33 +363,38 @@ export default Plugin.define({
     // runs instead, so a TUI-only install keeps working.
     const remote = context.client.rpc(Media);
     const stopOpen = remote.events.on("open", (event) => {
-      const data = event.data as { source?: unknown };
-      if (typeof data.source === "string") show(data.source);
+      const data = event.data as { source?: unknown; live?: unknown };
+      if (typeof data.source === "string") {
+        show(data.source, data.live === true ? true : undefined);
+      }
     });
 
-    function open(source: string): void {
+    function open(source: string, live = false): void {
       const call = remote.open;
       if (typeof call !== "function") {
-        show(source);
+        show(source, live || undefined);
         return;
       }
-      Promise.resolve(call({ source })).catch(() => show(source));
+      const input = live ? { source, live: true } : { source };
+      Promise.resolve(call(input)).catch(() => show(source, live || undefined));
     }
 
     // A marker in a finished message opens a clip without any shell command:
     // the client already receives session text, so the plugin is the one that
-    // raises the request. `media-panel: /path/to/clip.mp4` on its own line.
-    const marker = /(?:^|\n)[ \t]*media-panel:[ \t]*(\S+)[ \t]*(?=\n|$)/;
+    // raises the request. `media-panel: /path/to/clip.mp4` on its own line;
+    // `media-panel: --live <source>` opens a live source the same way.
+    const marker = /(?:^|\n)[ \t]*media-panel:[ \t]*(--live[ \t]+)?(\S+)[ \t]*(?=\n|$)/;
     const stopMarker = context.data.on("session.text.ended", (event) => {
       // The event carries its payload under `data`.
       const text = (event as { data?: { text?: unknown } }).data?.text;
       if (typeof text !== "string") return;
       const match = marker.exec(text);
-      if (match?.[1]) open(match[1]);
+      if (match?.[2]) open(match[2], match[1] !== undefined);
     });
 
     return () => {
       stopTicker();
+      stopStream();
       stopOpen();
       stopMarker();
       unregister();
