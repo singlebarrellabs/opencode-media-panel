@@ -20,7 +20,7 @@ const definition = Rpc.define({
     open: {
       input: {
         type: "object",
-        properties: { source: { type: "string" } },
+        properties: { source: { type: "string" }, live: { type: "boolean" } },
         required: ["source"],
         additionalProperties: false,
       },
@@ -36,7 +36,7 @@ const definition = Rpc.define({
     open: {
       schema: {
         type: "object",
-        properties: { source: { type: "string" } },
+        properties: { source: { type: "string" }, live: { type: "boolean" } },
         required: ["source"],
         additionalProperties: false,
       },
