@@ -45,6 +45,51 @@ export const cellsFor = (pixels: { readonly width: number; readonly height: numb
   height: Math.max(1, Math.round(pixels.height / CELL_HEIGHT_PX)),
 });
 
+/**
+ * Ceiling on fullscreen height in cells. The panel API reports width only, so
+ * terminal height is unavailable. The ceiling keeps ultrawide panels from
+ * producing unbounded height, narrowing the image to match when it binds. It
+ * does not guarantee the frame fits a short terminal.
+ */
+export const MAX_FULLSCREEN_HEIGHT_CELLS = 64;
+
+/**
+ * Cell size for a fullscreen frame: as wide as the panel, keeping the frame's
+ * aspect ratio in cell geometry (a cell is twice as tall as it is wide).
+ * Height is capped, narrowing the width to match when the cap binds.
+ */
+export function fitCells(
+  pixels: { readonly width: number; readonly height: number },
+  maxWidthCells: number,
+): { width: number; height: number } {
+  const cellAspect = CELL_WIDTH_PX / CELL_HEIGHT_PX;
+  const heightPerWidth =
+    pixels.width > 0 ? (pixels.height / pixels.width) * cellAspect : cellAspect;
+  let width = Math.max(1, Math.round(maxWidthCells));
+  let height = Math.max(1, Math.round(width * heightPerWidth));
+  if (height > MAX_FULLSCREEN_HEIGHT_CELLS) {
+    height = MAX_FULLSCREEN_HEIGHT_CELLS;
+    width = Math.max(1, Math.round(height / heightPerWidth));
+  }
+  return { width, height };
+}
+
+/**
+ * Cell size for the panel image. Fullscreen expands to the panel width (less
+ * a small margin); panel mode keeps the extracted frame's natural cell size.
+ * A fullscreen report with no width yet falls back to panel sizing.
+ */
+export function panelCells(
+  pixels: { readonly width: number; readonly height: number },
+  presentation: PanelPresentation,
+  panelWidth: number,
+): { width: number; height: number } {
+  if (presentation === "fullscreen" && panelWidth > 0) {
+    return fitCells(pixels, panelWidth - 2);
+  }
+  return cellsFor(pixels);
+}
+
 const clamp = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, Math.round(value)));
 

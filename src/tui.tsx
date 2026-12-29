@@ -4,7 +4,7 @@ import type { PanelInput } from "@opencode/plugin/tui/context";
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { extractFrames } from "./frames";
 import { isLiveSource, type LiveStatus, LiveStream } from "./live";
-import { cellsFor, normalizeOptions } from "./options";
+import { normalizeOptions, panelCells } from "./options";
 import { Media } from "./rpc";
 
 /** Opening name for this plugin's panel. Shared selection value, not a registry key. */
@@ -75,7 +75,11 @@ function MediaPanel(props: {
     props.clip.live && (props.liveWidth ?? 0) > 0
       ? { width: props.liveWidth ?? 0, height: props.liveHeight ?? 0 }
       : { width: props.clip.width, height: props.clip.height };
-  const cells = () => cellsFor(liveSize());
+  // Panel mode keeps the configured cell size. Fullscreen expands the image
+  // to the panel width (the host reports it reactively, so toggling `f`
+  // re-renders at the new size). The source frames stay at the extracted
+  // resolution, so fullscreen upscales: bigger, with softer detail.
+  const cells = () => panelCells(liveSize(), props.panel.presentation, props.panel.width);
   const total = () => props.clip.frames.length;
   const position = () => Math.min(props.index + 1, total());
   const name = () => clean(props.clip.source.split("/").pop() ?? props.clip.source);

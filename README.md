@@ -86,7 +86,10 @@ demo.mp4 · 12 fps · 7/48 · space pause · f fullscreen · esc close
 48 frames, because frames are extracted at `fps` (12) over 4 seconds; the source
 clip's own frame rate does not change that. The line above the frames is the whole
 interface: file name, frame rate in use, current frame, keys. `space` pauses, `f`
-takes the full window, `esc` closes.
+takes the full window, `esc` closes. Fullscreen expands the image to the panel
+width (height capped at 64 cells); panel mode keeps the configured `width`.
+Frames are extracted at the configured width either way, so fullscreen
+upscales them: bigger, with softer detail.
 
 The panel belongs to a session, so asking for a file from the home screen reports
 "Open a session first" and opens nothing.

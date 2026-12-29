@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add: fullscreen (`f`) expands the image to the panel width, height capped
+  at 64 cells. Panel mode keeps the configured `width` cell size. Frames are
+  extracted at the configured width, so fullscreen upscales them.
 - Add: live streaming sources. `/media --live <source>`, a `media-panel:
   --live <source>` marker, and an optional `live: true` on the RPC `open`
   input play a stream instead of extracting a finished file: MJPEG/HTTP and
