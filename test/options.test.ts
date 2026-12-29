@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { cellsFor, DEFAULT_MEDIA_OPTIONS, normalizeOptions, pixelsWide } from "../src/options";
+import {
+  cellsFor,
+  DEFAULT_MEDIA_OPTIONS,
+  fitCells,
+  MAX_FULLSCREEN_HEIGHT_CELLS,
+  normalizeOptions,
+  panelCells,
+  pixelsWide,
+} from "../src/options";
 
 describe("normalizeOptions", () => {
   it("returns the defaults for missing input", () => {
@@ -46,5 +54,55 @@ describe("cell geometry", () => {
 
   it("never reports a zero-cell frame", () => {
     expect(cellsFor({ width: 1, height: 1 })).toEqual({ width: 1, height: 1 });
+  });
+});
+
+describe("fitCells", () => {
+  it("fills the panel width at the frame aspect ratio", () => {
+    // 176x99 px is a 16:9 frame extracted at the default width.
+    expect(fitCells({ width: 176, height: 99 }, 120)).toEqual({ width: 120, height: 34 });
+  });
+
+  it("caps height on an ultrawide panel and narrows to match", () => {
+    expect(fitCells({ width: 176, height: 99 }, 300)).toEqual({
+      width: 228,
+      height: MAX_FULLSCREEN_HEIGHT_CELLS,
+    });
+  });
+
+  it("binds the cap only past the boundary width", () => {
+    // 229 cells wide needs exactly 64 rows; 230 would need 65, so it narrows.
+    expect(fitCells({ width: 176, height: 99 }, 229)).toEqual({ width: 229, height: 64 });
+    expect(fitCells({ width: 176, height: 99 }, 230)).toEqual({ width: 228, height: 64 });
+  });
+
+  it("preserves the pixel aspect ratio of a portrait frame", () => {
+    const fitted = fitCells({ width: 99, height: 176 }, 120);
+    expect(fitted.height).toBe(MAX_FULLSCREEN_HEIGHT_CELLS);
+    // Cells are twice as tall as wide, so compare in pixels, not cells.
+    const pixelAspect = (fitted.width * 4) / (fitted.height * 8);
+    expect(Math.abs(pixelAspect - 99 / 176)).toBeLessThan(0.02);
+  });
+
+  it("never reports a zero-cell size", () => {
+    expect(fitCells({ width: 176, height: 99 }, 0)).toEqual({ width: 1, height: 1 });
+    expect(fitCells({ width: 0, height: 0 }, 80).height).toBeGreaterThan(0);
+  });
+});
+
+describe("panelCells", () => {
+  const frame = { width: 176, height: 99 };
+
+  it("keeps the extracted cell size in panel mode", () => {
+    expect(panelCells(frame, "panel", 44)).toEqual(cellsFor(frame));
+    expect(panelCells(frame, "panel", 300)).toEqual(cellsFor(frame));
+  });
+
+  it("expands to the panel width in fullscreen", () => {
+    expect(panelCells(frame, "fullscreen", 122)).toEqual(fitCells(frame, 120));
+  });
+
+  it("falls back to panel sizing when fullscreen reports no width", () => {
+    expect(panelCells(frame, "fullscreen", 0)).toEqual(cellsFor(frame));
   });
 });
