@@ -80,10 +80,12 @@ jobs:
             ffmpeg -version | head -1
             exit 0
           fi
-          URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
+          URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/ffmpeg-N-131207-gda8c815cd5-linux64-gpl.tar.xz"
+          SHA256="61cc3cfb7637dd62a5245e765fd52927039bb7bf11252e0e75618bad9f8910f0"
           curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o /tmp/ffmpeg.tar.xz "$URL"
+          echo "$SHA256  /tmp/ffmpeg.tar.xz" | sha256sum -c -
           tar -xJf /tmp/ffmpeg.tar.xz -C /tmp
-          sudo install -m 0755 /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffmpeg /usr/local/bin/ffmpeg
+          sudo install -m 0755 /tmp/ffmpeg-N-131207-gda8c815cd5-linux64-gpl/bin/ffmpeg /usr/local/bin/ffmpeg
           ffmpeg -version | head -1
       - run: npm test
 
